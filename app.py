@@ -296,10 +296,10 @@ with tab_risk:
 
     with left:
         st.markdown('<div class="sec-title">Customers ranked by churn risk</div>', unsafe_allow_html=True)
-        f_search, f_band = st.columns([1.2, 1], vertical_alignment="center")
+        f_search, f_band = st.columns([1, 1.5], vertical_alignment="center")
         with f_search:
             search = st.text_input(
-                "Search by customer ID", placeholder="Search by customer ID, such as 7590-VHVEG",
+                "Search by customer ID", placeholder="Search customer ID",
                 label_visibility="collapsed", key="search",
             )
         with f_band:
@@ -321,11 +321,10 @@ with tab_risk:
             display = pd.DataFrame(
                 {
                     "Customer": view["customerID"].values,
-                    "Tenure (months)": view["tenure"].values,
-                    "Monthly charges": view["MonthlyCharges"].values,
-                    "Contract": view["Contract"].values,
                     "Churn probability": (view["Prob"].values * 100).round(1),
                     "Risk": view["Risk"].values,
+                    "Tenure": view["tenure"].values,
+                    "Monthly": view["MonthlyCharges"].values,
                 }
             )
             event = st.dataframe(
@@ -337,11 +336,13 @@ with tab_risk:
                 use_container_width=True,
                 height=440,
                 column_config={
-                    "Tenure (months)": st.column_config.NumberColumn(format="%d"),
-                    "Monthly charges": st.column_config.NumberColumn(format="$%.2f"),
+                    "Customer": st.column_config.TextColumn(width="small"),
+                    "Tenure": st.column_config.NumberColumn(format="%d mo", width="small"),
+                    "Monthly": st.column_config.NumberColumn(format="$%.2f", width="small"),
                     "Churn probability": st.column_config.ProgressColumn(
-                        format="%.0f%%", min_value=0, max_value=100
+                        format="%.0f%%", min_value=0, max_value=100, width="medium"
                     ),
+                    "Risk": st.column_config.TextColumn(width="small"),
                 },
             )
             rows = event.selection.rows
@@ -357,25 +358,28 @@ with tab_risk:
         if selected_label is not None:
             row = scored.loc[selected_label]
             shap_vals = shap_for(feature_df.loc[[selected_label]])
-            with st.container(key="detail"):
-                st.markdown(
-                    compact(
-                        f"""
-                        <div class="d-label">Selected customer</div>
-                        <div class="d-id">{html.escape(str(row["customerID"]))}</div>
-                        <div class="d-facts">
-                            <div><span>Tenure</span><b>{html.escape(fmt_value("tenure", row["tenure"]))}</b></div>
-                            <div><span>Monthly charges</span><b>${row["MonthlyCharges"]:,.2f}</b></div>
-                            <div><span>Contract</span><b>{html.escape(str(row["Contract"]))}</b></div>
-                        </div>
-                        {render_score(float(row["Prob"]))}
-                        {render_ruler(float(row["Prob"]))}
-                        <div class="d-sub">Why this score</div>
-                        """
-                    )
-                    + render_drivers(shap_vals, row),
-                    unsafe_allow_html=True,
+            # The card is plain HTML (not st.container): Streamlit sizes the content of a keyed
+            # container in pixels and ignores its padding, which made the text spill past the border.
+            st.markdown(
+                '<div class="panel">'
+                + compact(
+                    f"""
+                    <div class="d-label">Selected customer</div>
+                    <div class="d-id">{html.escape(str(row["customerID"]))}</div>
+                    <div class="d-facts">
+                        <div><span>Tenure</span><b>{html.escape(fmt_value("tenure", row["tenure"]))}</b></div>
+                        <div><span>Monthly charges</span><b>${row["MonthlyCharges"]:,.2f}</b></div>
+                        <div><span>Contract</span><b>{html.escape(str(row["Contract"]))}</b></div>
+                    </div>
+                    {render_score(float(row["Prob"]))}
+                    {render_ruler(float(row["Prob"]))}
+                    <div class="d-sub">Why this score</div>
+                    """
                 )
+                + render_drivers(shap_vals, row)
+                + "</div>",
+                unsafe_allow_html=True,
+            )
 
 # ---------------------------------------------------------------------------
 # Tab 2: what-if + batch scoring
@@ -423,19 +427,20 @@ with tab_try:
     manual_shap = shap_for(manual_features)
 
     with c_out:
-        with st.container(key="detail_try"):
-            st.markdown(
-                compact(
-                    f"""
-                    <div class="d-label">Predicted churn probability</div>
-                    {render_score(manual_prob)}
-                    {render_ruler(manual_prob)}
-                    <div class="d-sub">Why this score</div>
-                    """
-                )
-                + render_drivers(manual_shap, manual_raw),
-                unsafe_allow_html=True,
+        st.markdown(
+            '<div class="panel">'
+            + compact(
+                f"""
+                <div class="d-label">Predicted churn probability</div>
+                {render_score(manual_prob)}
+                {render_ruler(manual_prob)}
+                <div class="d-sub">Why this score</div>
+                """
             )
+            + render_drivers(manual_shap, manual_raw)
+            + "</div>",
+            unsafe_allow_html=True,
+        )
 
     st.markdown('<div class="sec-title sec-gap">Score a file of customers</div>', unsafe_allow_html=True)
     st.markdown(

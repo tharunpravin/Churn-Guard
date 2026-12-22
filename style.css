@@ -88,13 +88,16 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
 }
 
 /* ---------- Detail panel ---------- */
-.st-key-detail, .st-key-detail_try {
+.panel {
+    box-sizing: border-box; width: 100%; min-width: 0;
     background: var(--paper); border: 1px solid var(--line);
     border-radius: 12px; padding: 1.4rem 1.5rem 1.2rem;
+    container-type: inline-size;       /* lets the layout adapt to the card's own width */
+    overflow-wrap: anywhere;
 }
 .d-label { font-size: .875rem; font-weight: 600; color: var(--mute); }
 .d-id { font-family: var(--serif); font-size: 1.6rem; font-weight: 700; letter-spacing: -.01em; margin: .15rem 0 .9rem; }
-.d-facts { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: .5rem 1.5rem; margin-bottom: 1.2rem; }
+.d-facts { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; margin-bottom: 1.2rem; }
 .d-facts div { display: flex; flex-direction: column; }
 .d-facts span { font-size: .8rem; color: var(--mute); }
 .d-facts b { font-size: .92rem; font-weight: 600; }
@@ -120,7 +123,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
     box-shadow: 0 0 0 2px var(--paper);
 }
 .ruler-scale { position: relative; height: 1.4rem; margin-top: .55rem; font-size: .78rem; color: var(--mute); }
-.ruler-scale span { position: absolute; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+.ruler-scale span { position: absolute; transform: translateX(-50%); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ruler-scale span:first-child { transform: none; }
 .ruler-scale span:last-child { transform: translateX(-100%); }
 
@@ -165,14 +168,20 @@ button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visibl
     [data-testid="stMainBlockContainer"], .block-container { padding: 1.5rem 1rem 4rem; }
     .top-title { font-size: 2.1rem; }
     .kpi-num { font-size: 2rem; }
-    .st-key-detail, .st-key-detail_try { padding: 1.1rem 1rem; }
-    .d-facts { grid-template-columns: 1fr 1fr; }
+    .panel { padding: 1.1rem 1rem; }
     .score-num { font-size: 2.5rem; }
-    .drv, .drv-legend { grid-template-columns: minmax(0, 1fr) auto; }
-    .drv-bar { grid-column: 1 / -1; order: 3; }
-    .drv-legend > span { display: none; }
-    .drv-legend { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
     * { transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Driver rows stack when the CARD is narrow (any window size), instead of squeezing three columns */
+@container (max-width: 430px) {
+    .drv, .drv-legend { grid-template-columns: minmax(0, 1fr) auto; row-gap: .45rem; }
+    .drv-bar { grid-column: 1 / -1; order: 3; }
+    .drv-legend { grid-template-columns: 1fr; }
+    .drv-legend > span { display: none; }
+    .score-num { font-size: 2.6rem; }
+}
+
+[data-testid="stRadio"] label { white-space: nowrap; }
