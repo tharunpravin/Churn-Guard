@@ -1,0 +1,15 @@
+# Forces the light theme everywhere, so the app looks the same on every
+# visitor's device (without this, a visitor in dark mode gets Streamlit's dark theme).
+[theme]
+base = "light"
+primaryColor = "#14213D"
+backgroundColor = "#F4F6FA"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#14213D"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"   # hides developer-only menu items from visitors
+
+[browser]
+gatherUsageStats = false

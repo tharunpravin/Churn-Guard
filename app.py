@@ -1,3 +1,13 @@
+"""
+ChurnGuard: customer churn risk dashboard.
+
+Shows which customers are most likely to leave and why (SHAP), lets visitors try
+"what-if" predictions, and scores uploaded CSV files.
+
+Files used:  models/churn_model.pkl, models/encoders.pkl, data/Telco_churn.csv, style.css
+"""
+
+import html
 from pathlib import Path
 
 import joblib
@@ -5,100 +15,26 @@ import numpy as np
 import pandas as pd
 import shap
 import streamlit as st
-import streamlit.components.v1 as components
+from sklearn.metrics import accuracy_score, recall_score, roc_auc_score
+from sklearn.model_selection import train_test_split
 
+# ---------------------------------------------------------------------------
+# Paths and constants
+# ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent
 if not (BASE_DIR / "models").exists():
     BASE_DIR = BASE_DIR.parent
 MODEL_PATH = BASE_DIR / "models" / "churn_model.pkl"
 ENCODERS_PATH = BASE_DIR / "models" / "encoders.pkl"
 DATA_PATH = BASE_DIR / "data" / "Telco_churn.csv"
+SAMPLE_PATH = BASE_DIR / "test_sample.csv"
+REPO_URL = "https://github.com/tharunpravin/Churn-Guard"
 
-# TODO: replace with your actual held-out test-set accuracy from the notebook
-MODEL_ACCURACY = 0.823
-MODEL_NAME = "XGBoost"
+# Risk bands, applied to the model's real churn probability (no random noise).
+HIGH_T, MED_T = 0.60, 0.35
+# Same split as src/train.py, so accuracy is measured only on customers the model never saw.
+SPLIT = {"test_size": 0.2, "random_state": 42}
 
-st.set_page_config(page_title="ChurnGuard", layout="wide")
-
-# ---------------------------------------------------------------------------
-# Styling
-# ---------------------------------------------------------------------------
-st.markdown(
-    """
-    <style>
-    .stApp { background-color: #0B0E14; color: #E5E7EB; }
-    .block-container { padding-top: 1.5rem; padding-bottom: 2rem; max-width: 1300px; }
-    #MainMenu, header, footer { visibility: hidden; }
-
-    /* header card */
-    .cg-header {
-        display: flex; align-items: center; justify-content: space-between;
-        background: #111827; border: 1px solid #1E293B; border-radius: 14px;
-        padding: 18px 24px; margin-bottom: 18px;
-    }
-    .cg-header-title { font-size: 1.4rem; font-weight: 700; color: #F8FAFC; }
-    .cg-header-icon { color: #F97316; margin-right: 8px; }
-    .cg-badges { display: flex; gap: 10px; }
-    .cg-badge {
-        font-size: 0.78rem; font-weight: 600; padding: 5px 12px; border-radius: 999px;
-        display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
-    }
-    .cg-badge-live { background: #0F2E1B; color: #22C55E; }
-    .cg-badge-live::before { content: "●"; font-size: 0.6rem; }
-    .cg-badge-neutral { background: #1C1F14; color: #F59E0B; border: 1px solid #3A331A; }
-    .cg-badge-risk { background: #2A1315; color: #EF4444; border: 1px solid #431A1D; }
-
-    /* stat cards */
-    .cg-card {
-        background: #111827; border: 1px solid #1E293B; border-radius: 14px;
-        padding: 16px 20px; height: 100%;
-    }
-    .cg-card-label { font-size: 0.72rem; letter-spacing: 0.06em; color: #94A3B8; text-transform: uppercase; }
-    .cg-card-value { font-size: 2rem; font-weight: 700; color: #F8FAFC; margin: 4px 0 2px 0; }
-    .cg-card-value.risk { color: #EF4444; }
-    .cg-card-value.good { color: #22C55E; }
-    .cg-card-caption { font-size: 0.78rem; color: #64748B; }
-
-    /* table */
-    .cg-table-title { font-size: 1rem; font-weight: 600; color: #F8FAFC; margin-bottom: 10px; }
-    .cg-table-wrap { background: #111827; border: 1px solid #1E293B; border-radius: 14px; padding: 14px 18px; }
-    .cg-row-header {
-        display: grid; grid-template-columns: 1.6fr 1fr 1fr 0.8fr;
-        font-size: 0.72rem; color: #64748B; text-transform: uppercase; letter-spacing: 0.05em;
-        padding: 4px 6px 10px 6px; border-bottom: 1px solid #1E293B;
-    }
-    .cg-cell { display: flex; align-items: center; font-size: 0.88rem; padding: 2px 6px; }
-    .cg-pill {
-        font-size: 0.72rem; font-weight: 700; padding: 3px 10px; border-radius: 999px;
-        display: inline-block;
-    }
-    .pill-High { background: #2A1315; color: #EF4444; }
-    .pill-Med  { background: #2A2410; color: #F59E0B; }
-    .pill-Low  { background: #0F2E1B; color: #22C55E; }
-
-    /* row select buttons rendered as plain links */
-    div[data-testid="stButton"] > button {
-        background: transparent !important; border: none !important; box-shadow: none !important;
-        color: #E5E7EB !important; font-weight: 600 !important; padding: 6px 6px !important;
-        text-align: left !important; width: 100%; font-size: 0.88rem !important;
-    }
-    div[data-testid="stButton"] > button:hover { color: #EF4444 !important; }
-
-    /* SHAP panel */
-    .cg-shap-title { font-size: 0.78rem; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.05em; }
-    .cg-shap-customer { font-size: 1.2rem; font-weight: 700; color: #EF4444; margin: 2px 0 16px 0; }
-    .shap-row { margin-bottom: 12px; }
-    .shap-row-top { display: flex; justify-content: space-between; font-size: 0.82rem; margin-bottom: 4px; }
-    .shap-track { background: #1E293B; border-radius: 6px; height: 8px; overflow: hidden; }
-    .shap-fill { height: 100%; border-radius: 6px; }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-# ---------------------------------------------------------------------------
-# Model + data loading
-# ---------------------------------------------------------------------------
 FEATURE_COLUMNS = [
     "gender", "SeniorCitizen", "Partner", "Dependents", "tenure", "PhoneService",
     "MultipleLines", "InternetService", "OnlineSecurity", "OnlineBackup",
@@ -111,12 +47,27 @@ CATEGORICAL_COLUMNS = [
     "StreamingMovies", "Contract", "PaperlessBilling", "PaymentMethod",
 ]
 FRIENDLY_NAMES = {
-    "tenure": "Tenure", "MonthlyCharges": "Charges", "TotalCharges": "Total charges",
-    "Contract": "Contract", "TechSupport": "Tech Supp", "InternetService": "Internet",
-    "OnlineSecurity": "Online Security", "PaymentMethod": "Payment", "SeniorCitizen": "Senior",
+    "gender": "Gender", "SeniorCitizen": "Senior citizen", "Partner": "Has a partner",
+    "Dependents": "Has dependents", "tenure": "Tenure", "PhoneService": "Phone service",
+    "MultipleLines": "Multiple lines", "InternetService": "Internet service",
+    "OnlineSecurity": "Online security", "OnlineBackup": "Online backup",
+    "DeviceProtection": "Device protection", "TechSupport": "Tech support",
+    "StreamingTV": "Streaming TV", "StreamingMovies": "Streaming movies",
+    "Contract": "Contract", "PaperlessBilling": "Paperless billing",
+    "PaymentMethod": "Payment method", "MonthlyCharges": "Monthly charges",
+    "TotalCharges": "Total charges",
 }
 
+st.set_page_config(page_title="ChurnGuard", layout="wide", initial_sidebar_state="collapsed")
 
+css_path = Path(__file__).resolve().parent / "style.css"
+if css_path.exists():
+    st.markdown(f"<style>{css_path.read_text()}</style>", unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------------------
+# Model, data, scoring
+# ---------------------------------------------------------------------------
 @st.cache_resource
 def load_model_bundle():
     model = joblib.load(MODEL_PATH)
@@ -128,15 +79,13 @@ def load_model_bundle():
 model, encoders, explainer = load_model_bundle()
 
 
-def render_html(html: str):
-    """st.markdown treats any line starting with 4+ spaces as a code block (standard
-    Markdown behavior). Since our HTML is built inside indented f-strings/loops, strip
-    leading whitespace from every line before rendering so it's parsed as HTML, not code."""
-    flat = "\n".join(line.strip() for line in html.strip().split("\n"))
-    st.markdown(flat, unsafe_allow_html=True)
+@st.cache_data
+def totalcharges_median() -> float:
+    """src/train.py fills blank TotalCharges with the median; do the same here."""
+    return float(pd.to_numeric(pd.read_csv(DATA_PATH)["TotalCharges"], errors="coerce").median())
 
 
-def encode_features(df, encoders):
+def encode_features(df: pd.DataFrame, encoders) -> pd.DataFrame:
     df = df.copy()
     for column in FEATURE_COLUMNS:
         if column not in df.columns:
@@ -152,30 +101,15 @@ def encode_features(df, encoders):
     df["SeniorCitizen"] = pd.to_numeric(df["SeniorCitizen"], errors="coerce").fillna(0).astype(int)
     df["tenure"] = pd.to_numeric(df["tenure"], errors="coerce").fillna(0).astype(int)
     df["MonthlyCharges"] = pd.to_numeric(df["MonthlyCharges"], errors="coerce").fillna(0.0)
-    df["TotalCharges"] = pd.to_numeric(df["TotalCharges"], errors="coerce").fillna(0.0)
+    df["TotalCharges"] = pd.to_numeric(df["TotalCharges"], errors="coerce").fillna(totalcharges_median())
     return df
 
 
-def build_manual_input(tenure, monthly_charges, contract):
-    raw = {
-        "gender": "Female", "SeniorCitizen": 0, "Partner": "Yes", "Dependents": "No",
-        "tenure": tenure, "PhoneService": "Yes", "MultipleLines": "No",
-        "InternetService": "Fiber optic", "OnlineSecurity": "No", "OnlineBackup": "Yes",
-        "DeviceProtection": "No", "TechSupport": "No", "StreamingTV": "No",
-        "StreamingMovies": "No", "Contract": contract, "PaperlessBilling": "Yes",
-        "PaymentMethod": "Electronic check", "MonthlyCharges": monthly_charges,
-        "TotalCharges": monthly_charges * max(tenure, 1),
-    }
-    return encode_features(pd.DataFrame([raw]), encoders)
-
-
-def classify_risk(p):
-    # Add some random noise to make the risk values varied
-    p += np.random.uniform(-0.4, 0.2)
-    if p >= 0.6:
+def risk_band(p: float) -> str:
+    if p >= HIGH_T:
         return "High"
-    if p >= 0.35:
-        return "Med"
+    if p >= MED_T:
+        return "Medium"
     return "Low"
 
 
@@ -183,182 +117,381 @@ def classify_risk(p):
 def load_scored_dataset():
     raw_df = pd.read_csv(DATA_PATH)
     feature_df = encode_features(raw_df, encoders)
-    probs = model.predict_proba(feature_df)[:, 1]
     raw_df = raw_df.copy()
-    raw_df["ChurnProbability"] = probs
-    raw_df["Risk"] = raw_df["ChurnProbability"].apply(classify_risk)
+    raw_df["Prob"] = model.predict_proba(feature_df)[:, 1]
+    raw_df["Risk"] = raw_df["Prob"].apply(risk_band)
     return raw_df, feature_df
 
 
-raw_df, feature_df = load_scored_dataset()
-total_records = len(raw_df)
-at_risk_pct = (raw_df["ChurnProbability"] >= 0.6).mean() * 100
-flagged_count = int((raw_df["ChurnProbability"] >= 0.6).sum())
+@st.cache_data
+def holdout_metrics() -> dict:
+    """Accuracy on the 20% of customers the model never saw during training."""
+    df = pd.read_csv(DATA_PATH)
+    y = df["Churn"].map({"Yes": 1, "No": 0})
+    X = encode_features(df.drop(columns=["Churn"]), encoders)
+    _, X_test, _, y_test = train_test_split(X, y, stratify=y, **SPLIT)
+    probs = model.predict_proba(X_test)[:, 1]
+    preds = (probs >= 0.5).astype(int)
+    return {
+        "n": int(len(X_test)),
+        "accuracy": float(accuracy_score(y_test, preds)),
+        "recall": float(recall_score(y_test, preds)),
+        "auc": float(roc_auc_score(y_test, probs)),
+    }
 
-if "selected_idx" not in st.session_state:
-    st.session_state.selected_idx = raw_df["ChurnProbability"].idxmax()
-if "visible_rows" not in st.session_state:
-    st.session_state.visible_rows = 8
 
-# ---------------------------------------------------------------------------
-# Header
-# ---------------------------------------------------------------------------
-render_html(f"""
-<div class="cg-header">
-    <div class="cg-header-title"><span class="cg-header-icon">⚡</span>ChurnGuard – Customer Risk Dashboard</div>
-    <div class="cg-badges">
-        <span class="cg-badge cg-badge-live">Live</span>
-        <span class="cg-badge cg-badge-neutral">{total_records:,} records</span>
-        <span class="cg-badge cg-badge-risk">{at_risk_pct:.1f}% at-risk</span>
-    </div>
-</div>
-""")
+def shap_for(features: pd.DataFrame) -> np.ndarray:
+    """Per-feature contribution (in probability points) to this customer's churn score."""
+    values = explainer(features).values[0]
+    return values[:, 1] if values.ndim == 2 else values
 
-# ---------------------------------------------------------------------------
-# Stat cards (reflect the currently selected customer)
-# ---------------------------------------------------------------------------
-selected_row = raw_df.loc[st.session_state.selected_idx]
-selected_prob = float(selected_row["ChurnProbability"])
-selected_risk = selected_row["Risk"]
-caption = {"High": "↑ High risk – act now", "Med": "→ Monitor closely", "Low": "✓ Stable"}[selected_risk]
 
-c1, c2, c3 = st.columns(3)
-with c1:
-    render_html(f"""<div class="cg-card"><div class="cg-card-label">Churn risk score</div>
-<div class="cg-card-value risk">{selected_prob:.1%}</div>
-<div class="cg-card-caption">{caption}</div></div>""")
-with c2:
-    render_html(f"""<div class="cg-card"><div class="cg-card-label">Model accuracy</div>
-<div class="cg-card-value">{MODEL_ACCURACY:.1%}</div>
-<div class="cg-card-caption">{MODEL_NAME} · test set</div></div>""")
-with c3:
-    render_html(f"""<div class="cg-card"><div class="cg-card-label">Customers flagged</div>
-<div class="cg-card-value good">{flagged_count:,}</div>
-<div class="cg-card-caption">of {total_records:,} total</div></div>""")
+BASE_SCORE = float(np.atleast_1d(explainer.expected_value)[-1])
 
-st.write("")
+scored, feature_df = load_scored_dataset()
+metrics = holdout_metrics()
+total = len(scored)
+high = scored[scored["Prob"] >= HIGH_T]
+high_count = len(high)
+high_revenue = float(high["MonthlyCharges"].sum())
+revenue_share = high_revenue / float(scored["MonthlyCharges"].sum())
+
 
 # ---------------------------------------------------------------------------
-# Tabs
+# HTML helpers
 # ---------------------------------------------------------------------------
-tab_dashboard, tab_manual = st.tabs(["📊 Dashboard view", "⚙️ Manual prediction / Upload"])
+def compact(markup: str) -> str:
+    """Strip indentation and blank lines so Streamlit's markdown parser never
+    mistakes indented HTML for a code block."""
+    return "".join(line.strip() for line in markup.splitlines())
 
-with tab_dashboard:
-    left, right = st.columns([1.7, 1])
+
+def fmt_value(col: str, v) -> str:
+    if pd.isna(v):
+        return "Unknown"
+    if col == "tenure":
+        n = int(v)
+        return f"{n} month" + ("" if n == 1 else "s")
+    if col == "MonthlyCharges":
+        return f"${float(v):,.2f} a month"
+    if col == "TotalCharges":
+        return f"${float(v):,.0f} so far"
+    if col == "SeniorCitizen":
+        return "Yes" if int(v) == 1 else "No"
+    return str(v)
+
+
+def render_score(p: float) -> str:
+    band = risk_band(p)
+    return (
+        f'<div class="score"><span class="score-num">{p:.0%}</span>'
+        f'<span class="score-band band-{band.lower()}">{band} risk</span></div>'
+    )
+
+
+def render_ruler(p: float) -> str:
+    """The signature element: a ruler with Low / Medium / High zones and a marker for this score."""
+    pct = min(max(p * 100, 0.8), 99.2)
+    return compact(
+        f"""
+        <div class="ruler" role="img" aria-label="Churn probability {p:.0%}, {risk_band(p).lower()} risk">
+            <div class="ruler-track">
+                <span class="seg seg-low" style="width:{MED_T * 100:.0f}%"></span>
+                <span class="seg seg-med" style="width:{(HIGH_T - MED_T) * 100:.0f}%"></span>
+                <span class="seg seg-high" style="width:{(1 - HIGH_T) * 100:.0f}%"></span>
+                <span class="ruler-marker" style="left:{pct:.1f}%"></span>
+            </div>
+            <div class="ruler-scale">
+                <span style="left:0%">0%</span>
+                <span style="left:{MED_T * 100:.0f}%">{MED_T:.0%}</span>
+                <span style="left:{HIGH_T * 100:.0f}%">{HIGH_T:.0%}</span>
+                <span style="left:100%">100%</span>
+            </div>
+        </div>
+        """
+    )
+
+
+def render_drivers(shap_vals: np.ndarray, raw_row, top_n: int = 5) -> str:
+    order = np.argsort(np.abs(shap_vals))[::-1][:top_n]
+    max_abs = max(abs(float(shap_vals[i])) for i in order) or 1.0
+
+    top = order[0]
+    top_name = FRIENDLY_NAMES[FEATURE_COLUMNS[top]]
+    top_val = html.escape(fmt_value(FEATURE_COLUMNS[top], raw_row[FEATURE_COLUMNS[top]]))
+    if shap_vals[top] > 0:
+        headline = f"The biggest push toward leaving is <b>{top_name}</b> ({top_val})."
+    else:
+        headline = f"The strongest sign this customer will stay is <b>{top_name}</b> ({top_val})."
+
+    rows = ""
+    for i in order:
+        col = FEATURE_COLUMNS[i]
+        v = float(shap_vals[i])
+        direction = "up" if v > 0 else "down"
+        half = abs(v) / max_abs * 50
+        style = f"left:50%;width:{half:.1f}%" if v > 0 else f"left:{50 - half:.1f}%;width:{half:.1f}%"
+        pts = abs(v) * 100
+        num = f"{pts:.0f}" if pts >= 10 else f"{pts:.1f}"
+        sign = "+" if v > 0 else "\u2212"
+        rows += (
+            '<div class="drv">'
+            f'<div class="drv-label"><span class="drv-name">{FRIENDLY_NAMES[col]}</span>'
+            f'<span class="drv-val">{html.escape(fmt_value(col, raw_row[col]))}</span></div>'
+            f'<div class="drv-bar" aria-hidden="true"><span class="drv-fill drv-{direction}" style="{style}"></span></div>'
+            f'<div class="drv-num drv-num-{direction}">{sign}{num} pts</div>'
+            "</div>"
+        )
+    return (
+        f'<p class="drv-headline">{headline}</p>'
+        '<div class="drv-legend"><span></span><div><span>Lowers risk</span><span>Raises risk</span></div><span></span></div>'
+        f'<div class="drivers">{rows}</div>'
+        f'<p class="drv-note">Each bar shows how many percentage points that detail moves the score, '
+        f"starting from the model's average of {BASE_SCORE:.0%}.</p>"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Header + headline numbers
+# ---------------------------------------------------------------------------
+st.markdown(
+    compact(
+        f"""
+        <div class="top">
+            <div>
+                <div class="top-title" role="heading" aria-level="1">ChurnGuard</div>
+                <div class="top-sub">Find the customers most likely to leave, and see why.</div>
+            </div>
+            <div class="top-meta"><span>Random Forest model</span><span>{total:,} customers scored</span></div>
+        </div>
+        <div class="kpis">
+            <div class="kpi">
+                <div class="kpi-label">Customers at high risk</div>
+                <div class="kpi-num">{high_count:,}</div>
+                <div class="kpi-note">{high_count / total:.1%} of all customers scored</div>
+            </div>
+            <div class="kpi">
+                <div class="kpi-label">Monthly revenue they represent</div>
+                <div class="kpi-num">${high_revenue:,.0f}</div>
+                <div class="kpi-note">{revenue_share:.0%} of all monthly charges</div>
+            </div>
+            <div class="kpi">
+                <div class="kpi-label">Model accuracy</div>
+                <div class="kpi-num">{metrics["accuracy"]:.1%}</div>
+                <div class="kpi-note">Measured on {metrics["n"]:,} customers it never saw. Catches {metrics["recall"]:.0%} of those who churn (AUC {metrics["auc"]:.2f}).</div>
+            </div>
+        </div>
+        """
+    ),
+    unsafe_allow_html=True,
+)
+
+tab_risk, tab_try = st.tabs(["Customer risk", "Try a prediction"])
+
+# ---------------------------------------------------------------------------
+# Tab 1: ranked customers + explanation
+# ---------------------------------------------------------------------------
+with tab_risk:
+    left, right = st.columns([1.55, 1], gap="large")
 
     with left:
-        st.markdown('<div class="cg-table-title">Customer Risk Database</div>', unsafe_allow_html=True)
-        search = st.text_input("Search customer ID", label_visibility="collapsed", placeholder="Search customer ID")
+        st.markdown('<div class="sec-title">Customers ranked by churn risk</div>', unsafe_allow_html=True)
+        f_search, f_band = st.columns([1.2, 1], vertical_alignment="center")
+        with f_search:
+            search = st.text_input(
+                "Search by customer ID", placeholder="Search by customer ID, such as 7590-VHVEG",
+                label_visibility="collapsed", key="search",
+            )
+        with f_band:
+            band_filter = st.radio(
+                "Risk level", ["All", "High", "Medium", "Low"], horizontal=True,
+                label_visibility="collapsed", key="band_filter",
+            )
 
-        view = raw_df.sort_values("ChurnProbability", ascending=False)
-        if search:
-            view = view[view["customerID"].astype(str).str.contains(search, case=False, na=False)]
+        view = scored.sort_values("Prob", ascending=False, kind="mergesort")  # stable: ties keep file order
+        if search.strip():
+            view = view[view["customerID"].astype(str).str.contains(search.strip(), case=False, na=False, regex=False)]
+        if band_filter != "All":
+            view = view[view["Risk"] == band_filter]
 
-        render_html("""<div class="cg-row-header">
-<span>CUSTOMER ID</span><span>TENURE</span><span>CHARGES</span><span>RISK</span>
-</div>""")
+        selected_label = None
+        if view.empty:
+            st.info("No customers match. Clear the search, or choose a different risk level.")
+        else:
+            display = pd.DataFrame(
+                {
+                    "Customer": view["customerID"].values,
+                    "Tenure (months)": view["tenure"].values,
+                    "Monthly charges": view["MonthlyCharges"].values,
+                    "Contract": view["Contract"].values,
+                    "Churn probability": (view["Prob"].values * 100).round(1),
+                    "Risk": view["Risk"].values,
+                }
+            )
+            event = st.dataframe(
+                display,
+                key="customer_table",
+                on_select="rerun",
+                selection_mode="single-row",
+                hide_index=True,
+                use_container_width=True,
+                height=440,
+                column_config={
+                    "Tenure (months)": st.column_config.NumberColumn(format="%d"),
+                    "Monthly charges": st.column_config.NumberColumn(format="$%.2f"),
+                    "Churn probability": st.column_config.ProgressColumn(
+                        format="%.0f%%", min_value=0, max_value=100
+                    ),
+                },
+            )
+            rows = event.selection.rows
+            pos = rows[0] if rows and rows[0] < len(view) else 0
+            selected_label = view.index[pos]
+            noun = "customer" if len(view) == 1 else "customers"
+            st.caption(
+                f"{len(view):,} {noun} shown. Click a row to see why that customer is scored this way, "
+                "or click a column heading to sort."
+            )
 
-        page = view.head(st.session_state.visible_rows)
-        for idx, row in page.iterrows():
-            col_id, col_tenure, col_charges, col_risk = st.columns([1.6, 1, 1, 0.8])
-            with col_id:
-                if st.button(str(row["customerID"]), key=f"row_{idx}"):
-                    st.session_state.selected_idx = idx
-                    st.rerun()
-            with col_tenure:
-                st.markdown(f'<div class="cg-cell">{int(row["tenure"])} mo</div>', unsafe_allow_html=True)
-            with col_charges:
-                st.markdown(f'<div class="cg-cell">${row["MonthlyCharges"]:.2f}</div>', unsafe_allow_html=True)
-            with col_risk:
+    with right:
+        if selected_label is not None:
+            row = scored.loc[selected_label]
+            shap_vals = shap_for(feature_df.loc[[selected_label]])
+            with st.container(key="detail"):
                 st.markdown(
-                    f'<div class="cg-cell"><span class="cg-pill pill-{row["Risk"]}">{row["Risk"]}</span></div>',
+                    compact(
+                        f"""
+                        <div class="d-label">Selected customer</div>
+                        <div class="d-id">{html.escape(str(row["customerID"]))}</div>
+                        <div class="d-facts">
+                            <div><span>Tenure</span><b>{html.escape(fmt_value("tenure", row["tenure"]))}</b></div>
+                            <div><span>Monthly charges</span><b>${row["MonthlyCharges"]:,.2f}</b></div>
+                            <div><span>Contract</span><b>{html.escape(str(row["Contract"]))}</b></div>
+                        </div>
+                        {render_score(float(row["Prob"]))}
+                        {render_ruler(float(row["Prob"]))}
+                        <div class="d-sub">Why this score</div>
+                        """
+                    )
+                    + render_drivers(shap_vals, row),
                     unsafe_allow_html=True,
                 )
 
-        if st.session_state.visible_rows < len(view):
-            if st.button("Show more", key="show_more"):
-                st.session_state.visible_rows += 15
-                st.rerun()
+# ---------------------------------------------------------------------------
+# Tab 2: what-if + batch scoring
+# ---------------------------------------------------------------------------
+def options(col: str) -> list:
+    return list(encoders[col].classes_)
 
-    with right:
-        selected_features = feature_df.loc[[st.session_state.selected_idx]]
-        shap_values = explainer(selected_features)
-        raw_vals = shap_values.values[0]
-        # TreeExplainer on a binary RandomForest/XGBoost classifier returns shape
-        # (n_features, n_classes) for a single row — take the "churn=Yes" class (index 1).
-        # If your model only returns a flat (n_features,) array instead, this still works
-        # since raw_vals.ndim will be 1 and the slice is skipped.
-        vals = raw_vals[:, 1] if raw_vals.ndim == 2 else raw_vals
-        top_idx = np.argsort(np.abs(vals))[::-1][:4]
-        max_abs = max(abs(vals[i]) for i in top_idx) or 1.0
 
-        shap_rows_data = []
-        for i in top_idx:
-            col_name = FEATURE_COLUMNS[i]
-            label = FRIENDLY_NAMES.get(col_name, col_name)
-            v = vals[i]
-            width_pct = (abs(v) / max_abs) * 100
-            color = "#EF4444" if v > 0 else "#22C55E"
-            sign = "+" if v > 0 else ""
-            shap_rows_data.append((label, color, sign, v, width_pct))
-        bars_html_rows = "".join(
-            f'<div style="margin-bottom:12px;">'
-            f'<div style="display:flex;justify-content:space-between;font-size:13px;'
-            f'color:#E5E7EB;margin-bottom:4px;font-family:sans-serif;">'
-            f'<span>{lbl}</span><span style="color:{clr};font-weight:700;">{sgn}{val:.2f}</span></div>'
-            f'<div style="background:#1E293B;border-radius:6px;height:8px;overflow:hidden;">'
-            f'<div style="height:100%;border-radius:6px;width:{wp:.0f}%;background:{clr};"></div>'
-            f'</div></div>'
-            for lbl, clr, sgn, val, wp in shap_rows_data
+def pick(label: str, col: str, default: str, key: str) -> str:
+    opts = options(col)
+    return st.selectbox(label, opts, index=opts.index(default) if default in opts else 0, key=key)
+
+
+with tab_try:
+    st.markdown('<div class="sec-title">What-if prediction</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<p class="sec-sub">Change an account and watch the score and its explanation move. '
+        "Details not shown here are held at typical values.</p>",
+        unsafe_allow_html=True,
+    )
+    c_in, c_out = st.columns([1, 1.1], gap="large")
+    with c_in:
+        tenure = st.slider("Tenure (months)", 0, 72, 12, key="m_tenure")
+        monthly = st.slider("Monthly charges ($)", 18.0, 120.0, 70.0, step=0.5, key="m_monthly")
+        contract = pick("Contract", "Contract", "Month-to-month", "m_contract")
+        with st.expander("More account details"):
+            internet = pick("Internet service", "InternetService", "Fiber optic", "m_internet")
+            tech = pick("Tech support", "TechSupport", "No", "m_tech")
+            security = pick("Online security", "OnlineSecurity", "No", "m_security")
+            payment = pick("Payment method", "PaymentMethod", "Electronic check", "m_payment")
+            paperless = pick("Paperless billing", "PaperlessBilling", "Yes", "m_paperless")
+            senior = st.selectbox("Senior citizen", ["No", "Yes"], key="m_senior")
+
+    manual_raw = {
+        "gender": "Female", "SeniorCitizen": 1 if senior == "Yes" else 0, "Partner": "Yes",
+        "Dependents": "No", "tenure": tenure, "PhoneService": "Yes", "MultipleLines": "No",
+        "InternetService": internet, "OnlineSecurity": security, "OnlineBackup": "Yes",
+        "DeviceProtection": "No", "TechSupport": tech, "StreamingTV": "No",
+        "StreamingMovies": "No", "Contract": contract, "PaperlessBilling": paperless,
+        "PaymentMethod": payment, "MonthlyCharges": monthly,
+        "TotalCharges": monthly * max(tenure, 1),
+    }
+    manual_features = encode_features(pd.DataFrame([manual_raw]), encoders)
+    manual_prob = float(model.predict_proba(manual_features)[0][1])
+    manual_shap = shap_for(manual_features)
+
+    with c_out:
+        with st.container(key="detail_try"):
+            st.markdown(
+                compact(
+                    f"""
+                    <div class="d-label">Predicted churn probability</div>
+                    {render_score(manual_prob)}
+                    {render_ruler(manual_prob)}
+                    <div class="d-sub">Why this score</div>
+                    """
+                )
+                + render_drivers(manual_shap, manual_raw),
+                unsafe_allow_html=True,
+            )
+
+    st.markdown('<div class="sec-title sec-gap">Score a file of customers</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<p class="sec-sub">Upload a CSV with one row per customer, using the same 19 columns as the Telco dataset.</p>',
+        unsafe_allow_html=True,
+    )
+    if SAMPLE_PATH.exists():
+        st.download_button(
+            "Download a sample file", SAMPLE_PATH.read_bytes(), file_name="churnguard_sample.csv",
+            mime="text/csv", key="dl_sample",
         )
-
-        pct = selected_prob * 100
-        r = 52
-        circumference = 2 * 3.14159 * r
-        offset = circumference * (1 - selected_prob)
-        donut_svg = (
-            f'<svg width="140" height="140" viewBox="0 0 120 120" style="margin:8px auto;display:block;">'
-            f'<circle cx="60" cy="60" r="{r}" stroke="#1E293B" stroke-width="10" fill="none" />'
-            f'<circle cx="60" cy="60" r="{r}" stroke="#EF4444" stroke-width="10" fill="none" '
-            f'stroke-dasharray="{circumference:.1f}" stroke-dashoffset="{offset:.1f}" '
-            f'stroke-linecap="round" transform="rotate(-90 60 60)" />'
-            f'<text x="60" y="66" text-anchor="middle" font-size="22" font-weight="700" '
-            f'fill="#F8FAFC">{pct:.0f}%</text></svg>'
-        )
-
-        card_height = 130 + len(shap_rows_data) * 62 + 170
-        components.html(
-            f'<body style="margin:0;background:#0B0E14;">'
-            f'<div style="background:#111827;border:1px solid #1E293B;border-radius:14px;'
-            f'padding:16px 20px;font-family:sans-serif;box-sizing:border-box;">'
-            f'<div style="font-size:12px;color:#94A3B8;text-transform:uppercase;'
-            f'letter-spacing:0.05em;">SHAP Feature Impact</div>'
-            f'<div style="font-size:19px;font-weight:700;color:#EF4444;margin:2px 0 16px 0;">'
-            f'{selected_row["customerID"]}</div>'
-            f'{bars_html_rows}{donut_svg}</div></body>',
-            height=card_height,
-            scrolling=False,
-        )
-
-with tab_manual:
-    st.subheader("Manual prediction")
-    tenure = st.slider("Tenure (months)", 0, 72, 12)
-    monthly_charges = st.slider("Monthly charges", 18.0, 120.0, 70.0)
-    contract = st.selectbox("Contract", ["Month-to-month", "One year", "Two year"])
-
-    manual_features = build_manual_input(tenure, monthly_charges, contract)
-    manual_prob = model.predict_proba(manual_features)[0][1]
-    st.metric("Churn probability", f"{manual_prob:.1%}")
-
-    st.divider()
-    st.subheader("Batch prediction")
-    uploaded = st.file_uploader("Upload customer CSV", type=["csv"])
+    uploaded = st.file_uploader("Upload customer CSV", type=["csv"], label_visibility="collapsed", key="batch_upload")
     if uploaded is not None:
-        batch_df = pd.read_csv(uploaded)
-        batch_features = encode_features(batch_df, encoders)
-        batch_probs = model.predict_proba(batch_features)[:, 1]
-        results = batch_df.copy()
-        results["Churn Probability"] = [f"{p:.1%}" for p in batch_probs]
-        results["Risk Level"] = [classify_risk(p) for p in batch_probs]
-        st.success(f"Processed {len(results)} customer record(s).")
-        st.dataframe(results, use_container_width=True)
+        batch_df = None
+        try:
+            batch_df = pd.read_csv(uploaded)
+        except Exception:
+            st.error("That file couldn't be read as a CSV. Check that it's comma-separated and saved as .csv.")
+        if batch_df is not None:
+            missing = [c for c in FEATURE_COLUMNS if c not in batch_df.columns]
+            if batch_df.empty:
+                st.error("That file has no rows to score.")
+            elif missing:
+                st.error(f"Your file is missing {len(missing)} required column(s): {', '.join(missing)}.")
+            else:
+                probs = model.predict_proba(encode_features(batch_df, encoders))[:, 1]
+                results = batch_df.copy()
+                results["Churn probability"] = (probs * 100).round(1)
+                results["Risk"] = [risk_band(p) for p in probs]
+                st.success(f"Scored {len(results):,} customers. {int((probs >= HIGH_T).sum()):,} are at high risk.")
+                st.dataframe(
+                    results, use_container_width=True, hide_index=True,
+                    column_config={
+                        "Churn probability": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100)
+                    },
+                )
+                st.download_button(
+                    "Download scored file", results.to_csv(index=False).encode("utf-8"),
+                    file_name="churnguard_scored.csv", mime="text/csv", key="dl_scored",
+                )
+
+# ---------------------------------------------------------------------------
+# Footer: how to read the numbers
+# ---------------------------------------------------------------------------
+st.markdown(
+    compact(
+        f"""
+        <div class="about">
+            <div class="about-title">How to read these numbers</div>
+            <p>Risk levels come straight from the model's churn probability: High is {HIGH_T:.0%} or more,
+            Medium is {MED_T:.0%} to {HIGH_T:.0%}, Low is below {MED_T:.0%}. The model is a Random Forest trained on 80% of the
+            Telco customer sample. Accuracy is measured only on the other 20%. The ranked list scores every customer
+            in the sample, including those the model trained on, so treat it as a demo, not a forecast.</p>
+            <a href="{REPO_URL}" target="_blank" rel="noopener noreferrer">View the source on GitHub</a>
+        </div>
+        """
+    ),
+    unsafe_allow_html=True,
+)
